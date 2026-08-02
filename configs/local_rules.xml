@@ -1,0 +1,22 @@
+<!--
+  Manager host: /var/ossec/rules/local_rules.xml
+
+  Draft custom rule referenced in the report's Analysis and Recommendations
+  section. NOT yet deployed/tested against the lab at the time of report
+  submission -- included here as the starting point for the recommended
+  follow-on work (lowering the brute-force detection threshold below the
+  OSSEC default).
+
+  Default OSSEC rule 5712 fires on repeated SSH failures using its own
+  built-in frequency/timeframe. This local rule tightens that threshold
+  for the lab's own testing purposes.
+-->
+<group name="local,syslog,sshd,">
+  <rule id="100010" level="10">
+    <if_sid>5716</if_sid>
+    <same_source_ip />
+    <description>Multiple SSH authentication failures from same source (custom threshold).</description>
+    <frequency>3</frequency>
+    <timeframe>60</timeframe>
+  </rule>
+</group>

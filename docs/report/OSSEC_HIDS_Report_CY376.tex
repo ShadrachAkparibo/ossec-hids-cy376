@@ -1,0 +1,541 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{parskip}
+\usepackage{tikz}
+\usepackage{setspace}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds}
+
+\onehalfspacing
+
+\definecolor{umatblue}{RGB}{20,40,90}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=umatblue,
+    urlcolor=umatblue,
+    citecolor=umatblue
+}
+
+\titleformat{\section}{\Large\bfseries\color{umatblue}}{\thesection}{1em}{}
+\titleformat{\subsection}{\large\bfseries\color{umatblue}}{\thesubsection}{1em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\small CY 376 --- HIDS Lab Report}
+\lhead{\small Akparibo Shadrach}
+\rfoot{\thepage}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\begin{document}
+
+% ================= TITLE PAGE =================
+\begin{titlepage}
+\centering
+\rule{\linewidth}{0.8pt}\\[0.5cm]
+
+\includegraphics[width=2.8cm]{images/logo_0.png}\\[0.4cm]
+
+{\Large\bfseries\color{umatblue} UNIVERSITY OF MINES AND TECHNOLOGY (UMaT)\\ TARKWA, GHANA}\\[0.5cm]
+
+\rule{\linewidth}{0.8pt}\\[0.8cm]
+
+{\large\bfseries Department of Cyber Security and Information Systems}\\[0.6cm]
+
+\colorbox{umatblue}{\parbox{0.9\linewidth}{\centering\color{white}\bfseries\Large
+BUILDING A HOST-BASED INTRUSION DETECTION SYSTEM (HIDS) WITH OSSEC}}\\[1cm]
+
+{\bfseries Name:} Akparibo Shadrach\\[0.15cm]
+{\bfseries Index Number:} FCM.41.018.031.23\\[0.15cm]
+{\bfseries Track:} Blue Team\\[0.15cm]
+{\bfseries Course Name:} Network Monitoring, Security and Auditing\\[0.15cm]
+{\bfseries Course Code:} CY 376\\[0.15cm]
+{\bfseries Date:} \today\\[0.15cm]
+{\bfseries GitHub Repository:} \url{https://github.com/<your-username>/<your-repo>}\\[1cm]
+
+\vfill
+\rule{\linewidth}{0.8pt}
+\end{titlepage}
+
+% ================= ABSTRACT =================
+\section*{Abstract}
+\addcontentsline{toc}{section}{Abstract}
+Host-based intrusion detection remains one of the most direct ways to gain visibility into what is actually happening on a server, as opposed to what is visible from the network perimeter alone. This project deploys OSSEC, an open-source Host-Based Intrusion Detection System (HIDS), across a two-node lab consisting of a dedicated Manager and a monitored Agent, running on isolated Ubuntu virtual machines inside VirtualBox. The problem addressed is the common gap between installing a security tool and actually confirming it detects anything: many HIDS deployments are configured, left running, and never validated against a real attack scenario until it is too late. This project builds the environment from source, registers the Agent to the Manager over an encrypted channel, configures file integrity monitoring and log collection, and then deliberately tests the deployment with a simulated SSH brute-force attack and a privileged file-change event. The results show the full detection pipeline functioning end to end: the Manager received forwarded logs from the Agent, correctly flagged a background service failure, captured an audited \code{sudo} command, and — without any custom rule tuning — correlated repeated failed SSH logins into a level-10 alert matching OSSEC's built-in brute-force rule. A configuration issue discovered during deployment (the \code{ossec-remoted} process silently failing to start) is documented along with its resolution, since this kind of gap between "installed" and "actually working" is exactly what host-based monitoring is meant to catch. The report closes with an analysis of what these findings mean in practice and recommendations for hardening the deployment further, including custom rule tuning and integration with a centralized SIEM.
+
+\newpage
+
+% ================= TOC =================
+\tableofcontents
+\newpage
+
+% ==================================================
+\section{Introduction}
+Network-based defenses — firewalls, network intrusion detection systems, perimeter monitoring — are built to catch threats in transit, moving across a wire. They are blind, however, to activity that originates or plays out entirely on a single host: a local privilege escalation, a modified system binary, an attacker who is already inside and moving laterally using legitimate credentials. Host-Based Intrusion Detection Systems (HIDS) close this gap by watching the host itself — its log files, its file system, its running processes — rather than the traffic around it.
+
+This project set out to build, from source, a working two-node OSSEC HIDS deployment: one Manager node responsible for centralized log collection, correlation, and alerting, and one Agent node representing a monitored production host. The objective was not simply to get the installer to complete successfully, but to prove the deployment could detect real, if simulated, malicious activity — because a HIDS that has never actually alerted on anything is a HIDS whose configuration has not really been tested.
+
+The remainder of this report is organized as follows: Section 2 reviews the tooling and standards that shaped the approach; Section 3 describes the lab methodology and topology; Section 4 documents the implementation step by step; Section 5 presents the results of the detection tests that were run; Section 6 analyzes what those results mean and what should change as a result; and Section 7 concludes.
+
+% ==================================================
+\section{Literature and Tooling Review}
+
+\subsection{Host-Based versus Network-Based Detection}
+The National Institute of Standards and Technology's guide to intrusion detection and prevention systems draws a clear line between network-based, host-based, and wireless detection technologies, noting that host-based systems are best positioned to detect attacks that network sensors cannot see, including malicious activity carried out by an already-authenticated user or process on the host itself \cite{nist80094}. This is the specific gap OSSEC is built to close, and it justified the choice of a HIDS rather than a purely network-based tool for this project.
+
+\subsection{OSSEC as a HIDS Platform}
+OSSEC is a free, open-source HIDS that performs log analysis, file integrity checking, rootkit detection, real-time alerting, and active response, across a manager/agent architecture \cite{ossecdocs}. It was selected for this project because it is mature, well documented, source-available (making it possible to build and configure it from scratch rather than treating it as a black box), and widely deployed in industry, which makes the skills learned transferable.
+
+\subsection{Wazuh as a Related Fork}
+Wazuh is a fork of OSSEC that adds a modern web dashboard, improved scalability, and active ongoing development, while retaining the same core manager/agent detection model \cite{wazuhdocs}. It is referenced here because it represents the natural next step for this deployment: the underlying agent configuration and rule logic built in this project would carry over directly to a Wazuh-based deployment if a graphical dashboard became a requirement.
+
+\subsection{Incident Handling and Framework Alignment}
+NIST Special Publication 800-61 lays out a incident-handling lifecycle of preparation, detection and analysis, containment/eradication/recovery, and post-incident activity \cite{nist80061}. The detection tests carried out in this project (Section 5) map onto the "detection and analysis" phase of that lifecycle: OSSEC's role is specifically to shorten the time between an attack starting and it being noticed. More broadly, the NIST Cybersecurity Framework 2.0 organizes security work into six functions — Govern, Identify, Protect, Detect, Respond, Recover \cite{nistcsf2}. This project sits primarily inside the \emph{Detect} function, with the file integrity and active-response configuration touching \emph{Protect} as well.
+
+\subsection{Relevant Attack Technique}
+The simulated attack used to validate the deployment (Section 5.3) — repeated failed SSH logins against a single account — corresponds to the Brute Force technique (T1110) in the MITRE ATT\&CK framework, a well-documented and common technique for gaining initial or escalated access to a host \cite{mitre}. Testing against a known, catalogued technique rather than an ad hoc scenario made it possible to judge OSSEC's default ruleset against a realistic and well-understood threat model.
+
+% ==================================================
+\section{Methodology}
+
+\subsection{Lab Environment}
+The lab was built entirely inside VirtualBox on a single physical host, using two Ubuntu virtual machines:
+\begin{itemize}[itemsep=2pt]
+    \item \textbf{Manager} (\code{shadrach-VirtualBox}): static IP \code{192.168.10.10} on an internal/host-only network, running OSSEC HIDS 3.7.0 in server mode.
+    \item \textbf{Agent} (\code{shadrach-VirtualBox}, second instance): static IP \code{192.168.10.11} on the same internal network, running OSSEC HIDS 3.7.0 in agent mode, representing a monitored production host.
+\end{itemize}
+Both VMs were placed on a shared internal network so that the Manager's agent-communication ports (UDP/TCP 1514 for agent data, TCP 1515 for enrollment) were reachable between the two hosts without exposing the lab to the wider internet. All IP addresses, hostnames, and log data shown in this report are lab-generated and simulated; no real production systems or third-party data were used at any point.
+
+\subsection{Lab Topology}
+Figure~\ref{fig:topology} shows the logical layout of the lab: the Manager and Agent communicate over the internal network, with the Manager receiving forwarded log data and issuing alerts, and the Agent running the local collection processes (log collector, syscheck, rootcheck) that feed it.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners, thick, minimum width=3.6cm, minimum height=1.6cm, align=center, font=\small},
+    hostbox/.style={draw, dashed, rounded corners, inner sep=0.4cm},
+    arrowlabel/.style={font=\scriptsize, align=center}
+]
+
+\node[box, fill=umatblue!10] (manager) at (0,0) {\textbf{OSSEC Manager}\\shadrach-VirtualBox\\192.168.10.10\\[2pt]\footnotesize ossec-analysisd\\ossec-remoted\\ossec-logcollector};
+
+\node[box, fill=umatblue!10] (agent) at (7,0) {\textbf{OSSEC Agent}\\shadrach-VirtualBox\\192.168.10.11\\[2pt]\footnotesize ossec-logcollector\\syscheck\\rootcheck};
+
+\draw[-{Latex[length=2.5mm]}, thick] (agent) -- (manager) node[midway, above, arrowlabel] {Encrypted agent traffic\\UDP/TCP 1514};
+\draw[-{Latex[length=2.5mm]}, thick, dashed] (manager) -- (agent) node[midway, below, arrowlabel] {Enrollment key exchange\\TCP 1515 (one-time)};
+
+\node[hostbox, fit=(manager)(agent), label={[font=\small]above:VirtualBox Internal Network}] {};
+
+\end{tikzpicture}
+\caption{Logical lab topology: OSSEC Manager and Agent on a shared VirtualBox internal network.}
+\label{fig:topology}
+\end{figure}
+
+\subsection{Steps Taken}
+At a high level, the following steps were carried out, and are documented in full with screenshots in Section 4:
+\begin{enumerate}[itemsep=2pt]
+    \item Provision two Ubuntu VMs on a shared internal network and verify connectivity.
+    \item Install build dependencies (\code{build-essential}, \code{gcc}, \code{make}, \code{inotify-tools}) on both hosts.
+    \item Download and extract the OSSEC HIDS 3.7.0 source archive on both hosts.
+    \item Run the interactive installer on the Manager, selecting server mode, and enabling syscheck, rootcheck, active response, and remote syslog.
+    \item Start the Manager and verify all OSSEC processes are running, resolving a discovered issue with \code{ossec-remoted}.
+    \item Run the interactive installer on the Agent, selecting agent mode and pointing it at the Manager's IP.
+    \item Register the Agent with the Manager via a manual key exchange using \code{manage\_agents}.
+    \item Review the resulting Agent configuration (\code{ossec.conf}) to confirm correct settings.
+    \item Run detection tests: a baseline log check, a privileged file-change/audit test, and a simulated SSH brute-force attack.
+\end{enumerate}
+
+% ==================================================
+\section{Implementation}
+
+\subsection{Environment Preparation}
+Before installing OSSEC, network interfaces on both VMs were verified with the \code{ip a} command. This confirms each host has a working IP address on the shared internal network and establishes the addressing that would later be used to register the Agent with the Manager.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s1.png}
+\caption{Manager VM network configuration (\code{ip a}) --- \code{enp0s3} assigned \code{192.168.10.10/24} on the internal network.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s2_agent.png}
+\caption{Agent VM network configuration (\code{ip a}), confirming interface state prior to installation.}
+\end{figure}
+
+\subsection{Installing Build Dependencies}
+OSSEC is compiled from source, so both the Manager and Agent hosts required a C build toolchain and the \code{inotify-tools} package, used by the real-time file integrity monitoring component:
+\begin{quote}
+\code{sudo apt install build-essential make gcc inotify-tools -y}
+\end{quote}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{images/s3.png}
+\caption{Manager host --- build dependencies already satisfied from a prior update.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{images/s4_agent.png}
+\caption{Agent host --- build-essential, gcc, make, and inotify-tools installed along with required dependencies.}
+\end{figure}
+
+\subsection{Downloading and Extracting OSSEC}
+The OSSEC HIDS source archive (v3.7.0) was downloaded from the official GitHub repository and extracted on both hosts, confirming the presence of \code{install.sh} and supporting directories.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{images/s5.png}
+\caption{Manager host --- extracted OSSEC source tree, showing \code{install.sh} and supporting directories.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{images/s6_agent.png}
+\caption{Agent host --- matching extracted source tree, ready for installation.}
+\end{figure}
+
+\subsection{Installing the OSSEC Manager}
+The interactive installer (\code{./install.sh}) was run on the Manager host with elevated privileges, with configuration choices as shown below.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s7.png}
+\caption{Installer language selection --- English [en] chosen.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s8.png}
+\caption{Installation type --- ``server'' selected, confirming this host will act as the OSSEC Manager.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{images/s9.png}
+\caption{Installation path accepted at the default, \code{/var/ossec}.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{images/s10.png}
+\caption{Email notification disabled for this lab environment.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{images/s11.png}
+\caption{Integrity check daemon (syscheck) enabled --- required for file integrity monitoring.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{images/s12.png}
+\caption{Rootkit detection engine (rootcheck) enabled.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\linewidth]{images/s13.png}
+\caption{Active response enabled, allowing OSSEC to react automatically to qualifying alerts.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\linewidth]{images/s14.png}
+\caption{firewall-drop active response enabled for alert levels 6 and above.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.5\linewidth]{images/s15.png}
+\caption{Active-response IP whitelist step --- no additional trusted IPs added beyond the default loopback entry.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\linewidth]{images/s16.png}
+\caption{Remote syslog enabled on UDP port 514, allowing the Manager to receive agent traffic.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s17.png}
+\caption{Installer completing configuration, confirming OSSEC HIDS was installed successfully at \code{/var/ossec} and providing the start/stop commands and \code{manage\_agents} pointer for later agent enrollment.}
+\end{figure}
+
+\subsection{Starting and Verifying the Manager}
+With installation complete, the OSSEC Manager was started using the \code{ossec-control} utility.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{images/s18.png}
+\caption{Manager services starting --- \code{ossec-execd}, \code{ossec-analysisd}, \code{ossec-logcollector}, \code{ossec-remoted}, \code{ossec-syscheckd}, and \code{ossec-monitord} all reported as started.}
+\end{figure}
+
+A follow-up status check, however, revealed a problem:
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{images/s19.png}
+\caption{Status check showing \code{ossec-remoted} was not actually running, despite the start sequence reporting success.}
+\end{figure}
+
+This was a significant finding: \code{ossec-remoted} is the process responsible for accepting encrypted agent connections on port 1514. Had this gone unnoticed, the Agent enrollment later in the project would have appeared to succeed at the key-exchange level while the Agent silently failed to report any data — exactly the kind of false sense of security a HIDS deployment must avoid. The issue was resolved by re-running \code{ossec-control restart}, after which all six OSSEC processes, including \code{ossec-remoted}, came up cleanly.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{images/s36.png}
+\caption{Manager host --- status re-checked after a restart, confirming \code{ossec-remoted} is running alongside the other five OSSEC processes, resolving the issue above.}
+\end{figure}
+
+\subsection{Installing the OSSEC Agent}
+Installation was repeated on the second VM, selecting the ``agent'' installation type so this host runs only local collection processes and forwards data to the Manager rather than performing analysis locally.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s20_agent.png}
+\caption{Agent host --- \code{install.sh} launched, language selection screen, beginning the agent installation sequence.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{images/s21.png}
+\caption{Agent host --- installation type set to ``agent'' (client), confirming this host will run only local collection processes and forward data to the Manager.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{images/s22.png}
+\caption{Agent host --- installation path accepted at the default, \code{/var/ossec}.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{images/s23.png}
+\caption{Agent host --- Manager IP address supplied (\code{192.168.10.10}), so the Agent knows where to send collected data.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{images/s24.png}
+\caption{Agent host --- integrity check daemon (syscheck) enabled.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{images/s25.png}
+\caption{Agent host --- rootkit detection engine (rootcheck) enabled.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\linewidth]{images/s26.png}
+\caption{Agent host --- active response enabled, and default log sources configured for analysis: \code{/var/log/auth.log}, \code{/var/log/syslog}, and \code{/var/log/dpkg.log}.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s27.png}
+\caption{Agent host --- installation completing. The installer confirms the init script was updated to start OSSEC at boot and points to \code{manage\_agents} as the next step for importing the authentication key issued by the Manager.}
+\end{figure}
+
+\subsection{Registering the Agent with the Manager}
+Agent registration is a two-part key exchange. On the Manager, \code{manage\_agents} is used to add the new Agent and extract a unique authentication key for it; that key is then imported on the Agent side, establishing the encrypted channel the two hosts use to communicate.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s28.png}
+\caption{Manager host --- \code{manage\_agents} used to add the Agent (``agent1'', ID 002, IP 192.168.10.11) and extract its authentication key.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s29.png}
+\caption{Agent host --- the extracted key pasted into \code{manage\_agents} and imported, with the Agent details confirmed before final acceptance.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{images/s30.png}
+\caption{Manager host --- \code{agent\_control -l} confirming agent1 (ID 002, IP 192.168.10.11) shows a status of \emph{Active}, meaning the encrypted channel is up and the Agent is successfully reporting to the Manager.}
+\end{figure}
+
+\subsection{Reviewing the Agent Configuration}
+The Agent's configuration file (\code{/var/ossec/etc/ossec.conf}) was reviewed to confirm the client block points at the correct Manager IP, and that syscheck monitors key system directories on a 7200-second (2-hour) cycle, consistent with the installer settings.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\linewidth]{images/s31.png}
+\caption{Agent host --- \code{ossec.conf} open in \code{nano} (right pane), showing the \texttt{<client>} block with \code{server-ip} set to \code{192.168.10.10} and the \texttt{<syscheck>} block with monitored directories, alongside a live tail of \code{ossec.log} (left pane) on the Manager.}
+\end{figure}
+
+% ==================================================
+\section{Results and Findings}
+To confirm the deployment was actually detecting activity rather than just reporting a healthy status, three test scenarios were run: a baseline log check, a privileged file-change/audit test, and a simulated SSH brute-force attack against the Agent.
+
+\subsection{Baseline Log Alerting}
+The alerts log was tailed to confirm the Manager was actively receiving and analyzing forwarded events from the Agent. A background service failure on the Agent (\code{snap.firmware-updater}) was picked up automatically and alerted at level 2, confirming the log pipeline was functioning end to end.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s33.png}
+\caption{Manager host --- \code{tail -f} on \code{alerts.log} showing live alerts forwarded from agent1 (192.168.10.11), matched against Rule 1002 (level 2, generic syslog error).}
+\end{figure}
+
+\subsection{File Integrity / Command Audit Test}
+A test file was created on the Agent (\code{sudo touch /etc/test\_file\_for\_hids.conf}). Searching the alerts log for this filename confirms OSSEC captured the underlying \code{sudo} command, including the user, terminal, working directory, and full command line.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s34.png}
+\caption{Manager host --- \code{grep} for ``test\_file\_for\_hids'' in \code{alerts.log}, showing the captured \code{sudo} command that created the test file, with user, TTY, and working directory recorded.}
+\end{figure}
+
+\subsection{Simulated SSH Brute-Force Attack}
+Repeated failed SSH login attempts were made against the Agent using an invalid account (\code{baduser}), corresponding to MITRE ATT\&CK technique T1110 (Brute Force) \cite{mitre}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{images/s32.png}
+\caption{Failed SSH login attempts generated against the Agent (192.168.10.11) using an invalid account, to simulate a brute-force attempt.}
+\end{figure}
+
+The Manager correctly correlated the repeated failures and raised a level-10 alert, matching the built-in SSHD brute-force rule (5712), correctly attributing the source IP as the Agent's own address:
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{images/s35.png}
+\caption{Manager host --- \code{alerts.log} showing Rule 5712 (level 10) fire: ``SSHD brute force trying to get access to the system,'' with the source IP and the individual failed-password / invalid-user log lines that triggered it.}
+\end{figure}
+
+\subsection{Summary of Findings}
+Table~\ref{tab:results} summarizes the three detection tests against their expected outcome.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{|p{4cm}|p{4.2cm}|p{4.2cm}|}
+\hline
+\textbf{Test} & \textbf{Expected Behavior} & \textbf{Observed Result} \\
+\hline
+Baseline log alerting & Manager receives and alerts on forwarded Agent logs & Level-2 alert raised automatically for a service failure (Rule 1002) \\
+\hline
+File integrity / command audit & Privileged command activity is visible to the Manager & \code{sudo touch} command captured with user, TTY, and working directory \\
+\hline
+Simulated SSH brute force & Repeated failed logins trigger a correlated alert & Level-10 alert raised (Rule 5712), source IP correctly attributed \\
+\hline
+\end{tabular}
+\caption{Summary of detection tests and observed outcomes.}
+\label{tab:results}
+\end{table}
+
+% ==================================================
+\section{Analysis and Recommendations}
+
+\subsection{What the Results Show}
+The three tests together demonstrate that the deployment works as a complete pipeline, not just as a set of running processes. The baseline test proved forwarding and correlation function without any attack present. The audit test proved that privileged, potentially malicious commands on the Agent are visible to the Manager even when no alert rule specifically targets them. Most importantly, the brute-force test proved that OSSEC's \emph{default}, out-of-the-box ruleset is sufficient to catch a well-known, catalogued attack technique (MITRE T1110) without any custom tuning — meaning the deployment provides meaningful protection from day one, before any project-specific rule work is done.
+
+\subsection{The ossec-remoted Finding}
+The most instructive part of this project was arguably not a successful test but a failure: \code{ossec-remoted} silently not running after an apparently successful start sequence (Section 4.5). This matters beyond this one lab, because it illustrates a general risk in security tooling: a component can report success while a critical sub-process is actually down, and the only way to know is to check status independently rather than trusting the installer's own confirmation message. The recommendation arising from this is procedural: any HIDS or monitoring deployment should include a post-install verification step that checks each process individually, rather than relying on the installer or start script's own reported outcome.
+
+\subsection{Recommendations}
+\begin{enumerate}[itemsep=3pt]
+    \item \textbf{Add custom correlation rules.} While the default ruleset caught the brute-force test, a custom rule in \code{local\_rules.xml} tuned to a lower threshold (e.g., 3 failures in 60 seconds rather than the default) would reduce detection time in a real environment.
+    \item \textbf{Verify active response end to end.} Active response and \code{firewall-drop} were enabled during installation but were not fired in these tests, since the brute-force alert (level 10) exceeded the configured threshold (level 6) and should have triggered a block; this should be explicitly re-tested and the resulting \code{iptables} rule captured as evidence.
+    \item \textbf{Add real file-integrity alert evidence.} The current tests demonstrate log-based and command-audit detection; a direct edit to a syscheck-monitored file (e.g. \code{/etc/hosts}) should be captured to demonstrate the file integrity monitoring component specifically, rather than inferring it from configuration alone.
+    \item \textbf{Migrate to Wazuh for production use.} For anything beyond a lab exercise, Wazuh's dashboard and long-term storage would make the same underlying detection logic far easier to operate and audit day to day \cite{wazuhdocs}.
+    \item \textbf{Centralize logs in a SIEM.} Forwarding OSSEC alerts to a SIEM (e.g., via syslog output) would allow correlation with network-based detection tools, closing more of the gap described in Section 2.1 between host-based and network-based visibility.
+\end{enumerate}
+
+% ==================================================
+\section{Conclusion}
+This project set out to build a working, source-compiled OSSEC HIDS deployment across a Manager and an Agent, and to prove — rather than assume — that it could detect real attack activity. That objective was met. The Manager and Agent were built from source, connected over an encrypted channel, and configured with file integrity monitoring, rootkit detection, and active response. Along the way, a real configuration issue (\code{ossec-remoted} failing silently) was discovered and resolved, which turned out to be one of the more valuable outcomes of the project: it is a direct, first-hand example of why a HIDS deployment must be independently verified rather than trusted at face value.
+
+The detection tests confirmed that the pipeline works end to end, and that OSSEC's default ruleset alone is enough to catch a well-known attack technique (SSH brute forcing, MITRE ATT\&CK T1110) without any custom tuning. This is a meaningful result: it shows the value of host-based monitoring is available immediately after a correct deployment, not only after extensive custom rule-writing. At the same time, the analysis in Section 6 makes clear that this lab represents a starting point rather than a finished product — custom rule tuning, active-response verification, and centralization into a SIEM are the natural next steps toward a deployment that could be trusted in a real environment. Taken together, this project demonstrates both the practical mechanics of deploying a HIDS and the broader lesson that a monitoring system is only as good as the verification behind it.
+
+% ==================================================
+\section*{References}
+\addcontentsline{toc}{section}{References}
+\begin{thebibliography}{99}
+\bibitem{ossecdocs} OSSEC Project, ``OSSEC HIDS Documentation,'' [Online]. Available: \url{https://www.ossec.net}.
+\bibitem{nist80061} P. Cichonski, T. Millar, T. Grance, and K. Scarfone, \textit{Computer Security Incident Handling Guide}, NIST Special Publication 800-61, Rev. 2, National Institute of Standards and Technology, Gaithersburg, MD, USA, 2012.
+\bibitem{nist80094} K. Scarfone and P. Mell, \textit{Guide to Intrusion Detection and Prevention Systems (IDPS)}, NIST Special Publication 800-94, National Institute of Standards and Technology, Gaithersburg, MD, USA, 2007.
+\bibitem{wazuhdocs} Wazuh Inc., ``Wazuh Documentation --- The Open Source Security Platform,'' [Online]. Available: \url{https://documentation.wazuh.com}.
+\bibitem{nistcsf2} National Institute of Standards and Technology, \textit{The NIST Cybersecurity Framework (CSF) 2.0}, U.S. Department of Commerce, Gaithersburg, MD, USA, 2024.
+\bibitem{mitre} MITRE ATT\&CK, ``T1110: Brute Force,'' [Online]. Available: \url{https://attack.mitre.org/techniques/T1110/}.
+\end{thebibliography}
+
+\newpage
+% ==================================================
+\appendix
+\section*{Appendices}
+\addcontentsline{toc}{section}{Appendices}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+
+\subsection{Full Agent \texttt{ossec.conf} Client and Syscheck Block}
+\begin{quote}
+\small
+\begin{verbatim}
+<ossec_config>
+  <client>
+    <server-ip>192.168.10.10</server-ip>
+    <config-profile></config-profile>
+  </client>
+
+  <syscheck>
+    <frequency>7200</frequency>
+    <directories check_all="yes">/etc,/usr/bin,/usr/sbin</directories>
+    <directories check_all="yes">/bin,/sbin,/boot</directories>
+    <ignore>/etc/mtab</ignore>
+    <ignore>/etc/hosts.deny</ignore>
+    <ignore>/etc/mail/statistics</ignore>
+    <ignore>/etc/random-seed</ignore>
+    <ignore>/etc/adjtime</ignore>
+    <ignore>/etc/httpd/logs</ignore>
+    <ignore>/etc/utmpx</ignore>
+    <ignore>/etc/wtmpx</ignore>
+    <ignore>/etc/cups/certs</ignore>
+    <ignore>/etc/dumpdates</ignore>
+    <ignore>/etc/svc/volatile</ignore>
+  </syscheck>
+</ossec_config>
+\end{verbatim}
+\end{quote}
+
+\subsection{Brute-Force Alert, Full Log Excerpt}
+\begin{quote}
+\small
+\begin{verbatim}
+** Alert 1784715109.122353: mail  - syslog,sshd,authentication_failures,
+2026 Jul 22 05:11:49 (agent1) 192.168.10.11->/var/log/auth.log
+Rule: 5712 (level 10) -> 'SSHD brute force trying to get access to the system.'
+Src IP: 192.168.10.11
+2026-07-22T05:11:49.089340-05:00 shadrach-VirtualBox sshd-session[9266]:
+  Invalid user baduser from 192.168.10.11 port 33598
+2026-07-22T05:11:48.994641-05:00 shadrach-VirtualBox sshd-session[9262]:
+  Failed password for invalid user baduser from 192.168.10.11 port 59352 ssh2
+2026-07-22T05:11:47.172420-05:00 shadrach-VirtualBox sshd-session[9262]:
+  Failed password for invalid user baduser from 192.168.10.11 port 59352 ssh2
+2026-07-22T05:11:45.348423-05:00 shadrach-VirtualBox sshd-session[9262]:
+  Invalid user baduser from 192.168.10.11 port 59352
+2026-07-22T05:11:44.677246-05:00 shadrach-VirtualBox sshd-session[9258]:
+  Failed password for invalid user baduser from 192.168.10.11 port 59348 ssh2
+2026-07-22T05:11:41.364253-05:00 shadrach-VirtualBox sshd-session[9258]:
+  Invalid user baduser from 192.168.10.11 port 59348
+2026-07-22T05:11:39.463253-05:00 shadrach-VirtualBox sshd-session[9248]:
+  Failed password for invalid user baduser from 192.168.10.11 port 59338 ssh2
+2026-07-22T05:11:37.360431-05:00 shadrach-VirtualBox sshd-session[9248]:
+  Invalid user baduser from 192.168.10.11 port 59338
+\end{verbatim}
+\end{quote}
+
+\end{document}

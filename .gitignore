@@ -1,0 +1,39 @@
+# Secrets and credentials — never commit these
+*.key
+*.pem
+*.env
+.env.*
+**/secrets/**
+**/credentials/**
+ossec-agent-keys.txt
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# Python / venv clutter (if any tooling scripts are added later)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Large raw capture files (pcaps, full VM snapshots) — keep only excerpts in evidence/
+*.pcap
+*.pcapng
+*.ova
+*.vdi
+*.vmdk
+
+# Node clutter (if a dashboard/tooling frontend is ever added)
+node_modules/
